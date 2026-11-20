@@ -2,7 +2,7 @@
     "name" : "img-cropper-demo",
     "appid" : "",
     "description" : "",
-    "versionName" : "1.1.0",
+    "versionName" : "1.1.2",
     "versionCode" : "100",
     "transformPx" : false,
     /* 5+App特有相关 */
@@ -68,5 +68,11 @@
     "uniStatistics" : {
         "enable" : false
     },
-    "vueVersion" : "3"
+    "vueVersion" : "3",
+    "app-harmony" : {
+        "distribute" : {
+            "bundleName" : "com.example.my.uniapp",
+            "signingConfigs" : {}
+        }
+    }
 }

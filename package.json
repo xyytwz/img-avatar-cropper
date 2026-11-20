@@ -1,6 +1,6 @@
 {
   "name": "img-cropper-demo",
-  "version": "1.1.0",
+  "version": "1.1.2",
   "private": true,
   "scripts": {
     "dev:h5": "cross-env UNI_INPUT_DIR=. uni",

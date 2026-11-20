@@ -2,3 +2,5 @@ node_modules/
 unpackage/
 .hbuilderx/
 .DS_Store
+dist/
+release/

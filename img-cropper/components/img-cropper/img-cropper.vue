@@ -89,6 +89,14 @@
         class="imgc-canvas"
         :style="{ width: `${outputWidth}px`, height: `${outputHeight}px` }"
       ></canvas>
+      <!-- #ifdef APP-PLUS -->
+      <!-- 大图归一化 Canvas：仅 APP 端使用，把超大原图等比缩为工作副本 -->
+      <canvas
+        :canvas-id="normCanvasId"
+        class="imgc-canvas"
+        :style="{ width: `${normWidth}px`, height: `${normHeight}px` }"
+      ></canvas>
+      <!-- #endif -->
     </view>
   </view>
 </template>
@@ -110,6 +118,8 @@
  * - 禁用 CSS inset:0：APP 端不支持
  * - 禁用 margin:auto 居中：APP 端 absolute 元素无效
  * - setup 阶段捕获 instance：事件处理器中 getCurrentInstance() 可能返回 null
+ * - 大图归一化（仅 APP）：超大原图先等比缩为工作副本，显示与裁切共用同一位图，
+ *   规避端上大图降采样/解码差异导致的显示拉伸与裁切错位
  */
 import { computed, defineComponent, getCurrentInstance, nextTick, ref } from 'vue';
 
@@ -145,6 +155,12 @@ export default defineComponent({
   setup(props, { emit, expose }) {
     const instance = getCurrentInstance()!;
     const canvasId = `imgc-${Date.now()}`; // 唯一 canvas-id 避免多实例冲突
+    // #ifdef APP-PLUS
+    const normCanvasId = `imgc-norm-${Date.now()}`; // 大图归一化专用 canvas
+    const MAX_WORKING_SIZE = 2000; // 工作副本长边上限：覆盖输出尺寸×最大缩放所需采样，避免端上大图降采样差异
+    const normWidth = ref(1);
+    const normHeight = ref(1);
+    // #endif
 
     // ─── 状态 ───
     const visible = ref(false);
@@ -199,6 +215,84 @@ export default defineComponent({
     }));
 
     // ─── 公共方法 ───
+    /** 按原图宽高初始化显示布局（宽贴合裁剪框，垂直居中） */
+    const applyImageLayout = (w: number, h: number) => {
+      originWidth.value = w;
+      originHeight.value = h;
+      const ratio = w / h;
+      imageWidth.value = framePx.value;
+      imageHeight.value = framePx.value / ratio;
+      cropAreaHeight.value = framePx.value + uni.upx2px(200);
+      translateX.value = 0;
+      translateY.value = 0;
+    };
+
+    // #ifdef APP-PLUS
+    /**
+     * 大图归一化：把超过长边上限的原图等比绘制到隐藏 canvas 并导出工作副本。
+     * 背景：APP 端超大图（如 3000×4000）在 getImageInfo / image 渲染 / canvas 解码
+     * 之间可能存在降采样或方向差异，导致显示盒比例失真、裁切源坐标错位。
+     * 归一化后显示与裁切共用同一张小尺寸位图，坐标映射完全一致。
+     * 任一步失败则回退原图，行为与旧版本一致。
+     */
+    const normalizeLargeImage = (src: string, w: number, h: number) => {
+      const k = MAX_WORKING_SIZE / Math.max(w, h);
+      const nw = Math.max(1, Math.floor(w * k));
+      const nh = Math.max(1, Math.floor(h * k));
+      normWidth.value = nw;
+      normHeight.value = nh;
+      uni.showLoading({ title: '图片处理中...' });
+      nextTick(() => {
+        setTimeout(() => {
+          try {
+            const ctx = uni.createCanvasContext(normCanvasId, instance);
+            ctx.clearRect(0, 0, nw, nh);
+            ctx.drawImage(src, 0, 0, nw, nh);
+            ctx.draw(false, () => {
+              uni.canvasToTempFilePath(
+                {
+                  canvasId: normCanvasId,
+                  x: 0,
+                  y: 0,
+                  width: nw,
+                  height: nh,
+                  destWidth: nw,
+                  destHeight: nh,
+                  fileType: 'jpg',
+                  quality: 0.95,
+                  success: (res) => {
+                    // 以小尺寸工作副本复核真实宽高，兜底 EXIF 方向等导致的尺寸偏差
+                    uni.getImageInfo({
+                      src: res.tempFilePath,
+                      success: (info2) => {
+                        uni.hideLoading();
+                        imageSrc.value = res.tempFilePath;
+                        applyImageLayout(info2.width, info2.height);
+                      },
+                      fail: () => {
+                        uni.hideLoading();
+                        imageSrc.value = res.tempFilePath;
+                        applyImageLayout(nw, nh);
+                      },
+                    });
+                  },
+                  fail: () => {
+                    uni.hideLoading();
+                    applyImageLayout(w, h); // 回退：沿用原图
+                  },
+                },
+                instance
+              );
+            });
+          } catch (e) {
+            uni.hideLoading();
+            applyImageLayout(w, h); // 回退：沿用原图
+          }
+        }, 50);
+      });
+    };
+    // #endif
+
     const open = (src: string) => {
       imageSrc.value = src;
       isPreview.value = false;
@@ -210,14 +304,13 @@ export default defineComponent({
         uni.getImageInfo({
           src,
           success: (info) => {
-            originWidth.value = info.width;
-            originHeight.value = info.height;
-            const ratio = info.width / info.height;
-            imageWidth.value = framePx.value;
-            imageHeight.value = framePx.value / ratio;
-            cropAreaHeight.value = framePx.value + uni.upx2px(200);
-            translateX.value = 0;
-            translateY.value = 0;
+            // #ifdef APP-PLUS
+            if (Math.max(info.width, info.height) > MAX_WORKING_SIZE) {
+              normalizeLargeImage(src, info.width, info.height);
+              return;
+            }
+            // #endif
+            applyImageLayout(info.width, info.height);
           },
           fail: (err) => {
             emit('error', { type: 'getImageInfo', detail: err });
@@ -443,6 +536,9 @@ export default defineComponent({
       centerOffsetX, centerOffsetY, displayedH,
       framePx, frameTopPx, cropAreaHeight,
       canvasId, maskStyle,
+      // #ifdef APP-PLUS
+      normCanvasId, normWidth, normHeight,
+      // #endif
       touchStart, touchMove, touchEnd,
       resetCrop, reEditCrop, confirmCrop, rotateCrop,
       handleCancel, handleConfirm,
